@@ -2,6 +2,7 @@ import { BrowserRouter, NavLink, Route, Routes, useLocation } from 'react-router
 import {
   BookOpen,
   Database,
+  Gauge,
   KeyRound,
   LayoutDashboard,
   MessageSquare,
@@ -20,12 +21,14 @@ import UploadPage from '@/pages/Upload'
 import SettingsPage from '@/pages/Settings'
 import MetadataPage from '@/pages/Metadata'
 import ApiKeyGuide from '@/pages/ApiKeyGuide'
+import Benchmark from '@/pages/Benchmark'
 
 const NAV = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/library', label: 'Library', icon: BookOpen },
   { to: '/upload', label: 'Upload', icon: Upload },
   { to: '/query', label: 'Chat', icon: MessageSquare },
+  { to: '/benchmark', label: 'Benchmark', icon: Gauge },
   { to: '/metadata', label: 'Metadata', icon: Database },
   { to: '/api-key', label: 'Get API Key', icon: KeyRound },
   { to: '/settings', label: 'Settings', icon: Settings },
@@ -133,6 +136,7 @@ export default function App() {
           <Route path="/library/article/:id" element={<ArticlePage />} />
           <Route path="/upload" element={<UploadPage />} />
           <Route path="/query" element={<Query />} />
+          <Route path="/benchmark" element={<Benchmark />} />
           <Route path="/metadata" element={<MetadataPage />} />
           <Route path="/api-key" element={<ApiKeyGuide />} />
           <Route path="/settings" element={<SettingsPage />} />

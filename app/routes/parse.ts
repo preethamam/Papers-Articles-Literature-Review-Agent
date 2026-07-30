@@ -3,6 +3,7 @@ import multer from "multer";
 import { createHash } from "crypto";
 import { upsertArticle, folderFromPdfPath, insertParseOutput } from "../db.js";
 import { parsePdfWithEngine, coerceEngine } from "../lib/pdfParsers/index.js";
+import { applyRawTextCoverage } from "../lib/benchmark/applyCoverage.js";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 const router = Router();
@@ -41,7 +42,7 @@ router.post("/", upload.single("pdf"), async (req: Request, res: Response) => {
       parser_engine: parsed.engine,
     });
 
-    insertParseOutput({
+    const parseOutputId = insertParseOutput({
       article_id: id,
       parser_engine: parsed.engine,
       parser_model: parsed.model,
@@ -50,6 +51,18 @@ router.post("/", upload.single("pdf"), async (req: Request, res: Response) => {
       normalized_text: parsed.normalizedText,
       is_primary: true,
     });
+
+    let coverage: Awaited<ReturnType<typeof applyRawTextCoverage>> | null = null;
+    try {
+      coverage = await applyRawTextCoverage({
+        articleId: id,
+        pdfBuffer: req.file.buffer,
+        extractedText: parsed.normalizedText,
+        parseOutputId,
+      });
+    } catch (covErr) {
+      console.warn("[parse] coverage failed:", covErr instanceof Error ? covErr.message : covErr);
+    }
 
     if (parsed.format === "tei_xml" && parsed.teiXml) {
       res.setHeader("Content-Type", "application/xml");
@@ -62,6 +75,14 @@ router.post("/", upload.single("pdf"), async (req: Request, res: Response) => {
         format: parsed.format,
         rawPayload: parsed.rawPayload,
         articleFields: parsed.articleFields,
+        coverage: coverage
+          ? {
+              coverage_pct: coverage.coverage_pct,
+              coverage_method: coverage.coverage_method,
+              extracted_chars: coverage.extracted_chars,
+              baseline_chars: coverage.baseline_chars,
+            }
+          : null,
       });
     }
   } catch (err: unknown) {

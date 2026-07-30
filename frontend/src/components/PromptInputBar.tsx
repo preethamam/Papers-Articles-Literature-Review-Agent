@@ -26,7 +26,7 @@ export default function PromptInputBar({
   isStreaming = false,
   disabled = false,
   context,
-  placeholder = 'Ask a research question… (Tab to accept suggestion, Enter to send)',
+  placeholder = 'Ask a research question… (↑↓ to preview suggestions, Tab to keep, Enter to send)',
 }: PromptInputBarProps) {
   const listboxId = useId()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -35,11 +35,12 @@ export default function PromptInputBar({
   const {
     suggestions,
     highlightIndex,
-    setHighlightIndex,
     showDropdown,
-    highlighted,
+    inlineCompletion,
     liveMessage: composerLiveMessage,
     acceptSuggestion,
+    previewAt,
+    restoreDraft,
     handleFocus,
     handleBlur,
     handleChange: handleComposerChange,
@@ -69,6 +70,15 @@ export default function PromptInputBar({
   return (
     <div className="flex gap-3 max-w-4xl mx-auto flex-1 min-w-0">
       <div className="relative flex-1 min-w-0 rounded-xl border border-slate-200/60 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-300 transition-all">
+        {inlineCompletion && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0 overflow-hidden rounded-xl pl-4 pr-10 py-3 text-[14px] leading-normal whitespace-pre-wrap break-words text-transparent"
+          >
+            {value}
+            <span className="text-slate-400/70 dark:text-slate-500/70">{inlineCompletion}</span>
+          </div>
+        )}
         <textarea
           ref={textareaRef}
           value={value}
@@ -94,9 +104,9 @@ export default function PromptInputBar({
           aria-controls={showDropdown ? listboxId : undefined}
           aria-autocomplete="list"
           aria-activedescendant={
-            showDropdown && highlighted ? `${listboxId}-option-${highlightIndex}` : undefined
+            showDropdown && highlightIndex >= 0 ? `${listboxId}-option-${highlightIndex}` : undefined
           }
-          className="relative w-full resize-none bg-transparent rounded-xl pl-4 pr-10 py-3 text-[14px] text-slate-800 dark:text-slate-100 focus:outline-none placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
+          className="relative z-10 w-full resize-none bg-transparent rounded-xl pl-4 pr-10 py-3 text-[14px] leading-normal text-slate-800 dark:text-slate-100 focus:outline-none placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
         />
         <div
           className={cn(
@@ -119,6 +129,7 @@ export default function PromptInputBar({
             role="listbox"
             className="absolute bottom-full left-0 right-0 mb-1 max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg z-30 py-1"
             onMouseDown={(e) => e.preventDefault()}
+            onMouseLeave={restoreDraft}
           >
             {suggestions.map((s, i) => (
               <li
@@ -132,7 +143,7 @@ export default function PromptInputBar({
                     ? 'bg-blue-50 dark:bg-blue-950/40'
                     : 'hover:bg-slate-50 dark:hover:bg-slate-800',
                 )}
-                onMouseEnter={() => setHighlightIndex(i)}
+                onMouseEnter={() => previewAt(i)}
                 onClick={() => acceptSuggestion(s, textareaRef.current)}
               >
                 <div className="flex items-center gap-2 flex-wrap">

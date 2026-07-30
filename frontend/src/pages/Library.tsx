@@ -56,6 +56,28 @@ function parserBadge(a: Article): { label: string; className: string; title: str
   return { ...base, title }
 }
 
+function coverageBadge(a: Article): { label: string; className: string; title: string } | null {
+  const pct = a.coverage_pct
+  if (pct == null || !Number.isFinite(Number(pct))) return null
+  const n = Math.round(Number(pct))
+  const method = a.coverage_method || 'raw_text'
+  const className =
+    n >= 90
+      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-800'
+      : n >= 60
+        ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:border-amber-900'
+        : 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/40 dark:text-red-200 dark:border-red-900'
+  const charsHint =
+    a.extracted_chars != null && a.baseline_chars != null
+      ? ` · ${a.extracted_chars.toLocaleString()} / ${a.baseline_chars.toLocaleString()} chars`
+      : ''
+  return {
+    label: `${n}%`,
+    className,
+    title: `Extraction coverage vs PDF text layer (${method})${charsHint}`,
+  }
+}
+
 const VENUE_TYPES = ['all', 'journal', 'conference', 'book', 'report', 'preprint', 'unknown'] as const
 
 type ListSort = 'parsed_at' | 'title' | 'folder'
@@ -197,12 +219,23 @@ export default function Library() {
       <td className="px-3 py-3.5 text-[11px] whitespace-nowrap">
         {(() => {
           const b = parserBadge(a)
+          const cov = coverageBadge(a)
           return (
-            <span
-              className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-medium ${b.className}`}
-              title={b.title}
-            >
-              {b.label}
+            <span className="inline-flex items-center gap-1.5 flex-wrap">
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-medium ${b.className}`}
+                title={b.title}
+              >
+                {b.label}
+              </span>
+              {cov && (
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10.5px] font-semibold tabular-nums ${cov.className}`}
+                  title={cov.title}
+                >
+                  {cov.label}
+                </span>
+              )}
             </span>
           )
         })()}

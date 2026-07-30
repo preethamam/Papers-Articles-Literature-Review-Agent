@@ -418,6 +418,20 @@ export default function ArticlePage() {
               {parserLabel}
             </span>
           )}
+          {(article.coverage_pct != null || article.parse_output?.coverage_pct != null) && (
+            <span
+              className={`text-[10px] font-semibold tabular-nums px-2 py-0.5 rounded-md border ${
+                Math.round(Number(article.coverage_pct ?? article.parse_output?.coverage_pct)) >= 90
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-800'
+                  : Math.round(Number(article.coverage_pct ?? article.parse_output?.coverage_pct)) >= 60
+                    ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:border-amber-900'
+                    : 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/40 dark:text-red-200 dark:border-red-900'
+              }`}
+              title={`Coverage vs PDF text layer (${article.coverage_method ?? article.parse_output?.coverage_method ?? 'raw_text'})`}
+            >
+              {Math.round(Number(article.coverage_pct ?? article.parse_output?.coverage_pct))}% coverage
+            </span>
+          )}
         </div>
       </header>
 
@@ -602,9 +616,16 @@ export default function ArticlePage() {
           onClick={() => setRawOpen((o) => !o)}
           className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/60"
         >
-          <span className="flex items-center gap-2">
+          <span className="flex items-center gap-2 flex-wrap">
             {rawOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
             {rawLabel}
+            {(article.coverage_pct != null || article.parse_output?.coverage_pct != null) && (
+              <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                · {Math.round(Number(article.coverage_pct ?? article.parse_output?.coverage_pct))}% vs PDF
+                text (
+                {article.coverage_method ?? article.parse_output?.coverage_method ?? 'raw_text'})
+              </span>
+            )}
           </span>
           {!hasParseContent && <span className="text-[11px] font-normal text-slate-400">None</span>}
         </button>

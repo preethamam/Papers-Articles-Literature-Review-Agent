@@ -1,12 +1,12 @@
 import type { Article } from "../db.js";
-import { getArticle } from "../db.js";
+import { getArticle, getLatestParseOutput } from "../db.js";
 import {
   extractConclusionSectionFromTei,
   extractRelatedWorkSectionFromTei,
   stripTeiTags,
 } from "./teiSectionExtract.js";
 
-const MAX_TOTAL_CHARS = 100_000;
+const MAX_TOTAL_CHARS = 240_000;
 /** Reserve space for preamble, citation instructions, and index map so document slices stay bounded. */
 const RESERVED_CHARS = 14_000;
 const MIN_PER_ARTICLE = 1_500;
@@ -39,6 +39,15 @@ function buildDocumentBody(a: Article, focusedRelatedWork: boolean): string {
 
   const xml = a.xml?.trim();
   if (!xml) {
+    // OpenDataLoader / VLM / OCR engines don't emit TEI XML — their full text lives in the
+    // parse-output table. Pull it in so scoped chat sees the entire document, not just metadata.
+    const latest = getLatestParseOutput(a.id);
+    const parsedText = latest?.normalized_text?.trim() || latest?.payload_json?.trim() || "";
+    if (parsedText) {
+      const engineLabel = latest?.parser_engine ? ` (${latest.parser_engine})` : "";
+      chunks.push(`Extracted full text${engineLabel}:\n${parsedText}`);
+      return chunks.join("\n\n");
+    }
     return chunks.length > 0 ? chunks.join("\n\n") : "(No extracted text for this article yet — parse the PDF first.)";
   }
 

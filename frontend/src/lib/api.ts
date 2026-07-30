@@ -21,6 +21,11 @@ export interface Article {
   folder?: string | null
   /** Parser engine used when the article was (most recently) parsed. */
   parser_engine?: string | null
+  /** Auto coverage vs raw PDF text layer (from latest parse output). */
+  coverage_pct?: number | null
+  coverage_method?: string | null
+  extracted_chars?: number | null
+  baseline_chars?: number | null
   /** Present when listing with `include_reviews` — cached LLM outputs */
   llm_intro?: string | null
   llm_summary?: string | null
@@ -34,6 +39,10 @@ export interface ArticleParseOutput {
   normalized_text: string | null
   payload_json: string | null
   created_at: string
+  extracted_chars?: number | null
+  baseline_chars?: number | null
+  coverage_pct?: number | null
+  coverage_method?: string | null
 }
 
 export interface ArticleWithReviews extends Article {
@@ -242,6 +251,78 @@ export const deleteArticle = (id: string) =>
 
 export const deleteAllArticles = () =>
   api.delete<{ removed: number }>('/articles/all').then((r) => r.data)
+
+// ----- Parser benchmarks -----
+export interface BenchmarkListItem {
+  id: number
+  article_id: string
+  article_title?: string | null
+  parser_engine: string | null
+  length_ratio: number | null
+  token_recall: number | null
+  trigram_cosine: number | null
+  llm_score: number | null
+  created_at: string
+  ground_truth_chars: number
+  extracted_chars: number
+  has_llm_report: boolean
+}
+
+export interface BenchmarkCompareResult {
+  id: number
+  article_id: string
+  article_title: string | null
+  parser_engine: string | null
+  coverage_pct: number
+  length_ratio: number
+  token_recall: number
+  trigram_cosine: number
+  ground_truth_chars: number
+  extracted_chars: number
+  missing_passages: string[]
+  llm_score: number | null
+  llm: {
+    model?: string | null
+    report?: {
+      coverage_score: number
+      faithfulness: number
+      omissions: string[]
+      notes: string
+    }
+    skipped?: boolean
+    reason?: string
+    error?: string
+  } | null
+  created_at: string
+}
+
+export interface BenchmarkDetail extends BenchmarkListItem {
+  ground_truth: string
+  extracted_text: string
+  coverage_pct: number
+  missing_passages: string[]
+  llm_report: {
+    coverage_score?: number
+    faithfulness?: number
+    omissions?: string[]
+    notes?: string
+  } | null
+}
+
+export const listBenchmarks = (limit = 100) =>
+  api.get<BenchmarkListItem[]>('/benchmark', { params: { limit } }).then((r) => r.data)
+
+export const getBenchmark = (id: number) =>
+  api.get<BenchmarkDetail>(`/benchmark/${id}`).then((r) => r.data)
+
+export const deleteBenchmark = (id: number) => api.delete(`/benchmark/${id}`)
+
+export const compareBenchmark = (body: {
+  articleId: string
+  groundTruth: string
+  useLlm?: boolean
+  model?: string
+}) => api.post<BenchmarkCompareResult>('/benchmark/compare', body).then((r) => r.data)
 
 // ----- Parse (PDF -> XML/markdown, stored as article) -----
 export interface ParseOptions {

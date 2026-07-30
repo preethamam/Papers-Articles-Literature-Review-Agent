@@ -79,6 +79,21 @@ function headingLevel(el: JsonElement): number | null {
   return null;
 }
 
+/**
+ * Concatenate the text of every extracted element (all pages, all blocks) in document order.
+ * This guarantees the normalized text captures the entire document even if the Markdown
+ * rendering drops or collapses some blocks.
+ */
+function fullTextFromOdlJson(data: unknown): string {
+  const elements = normalizeElements(data);
+  const parts: string[] = [];
+  for (const el of elements) {
+    const c = contentOf(el);
+    if (c) parts.push(c);
+  }
+  return parts.join("\n\n").trim();
+}
+
 /** Best-effort metadata from OpenDataLoader JSON (layout elements). */
 export function extractFieldsFromOdlJson(data: unknown, mdFallback: string): ParsedArticleFields {
   const elements = normalizeElements(data);
@@ -210,6 +225,10 @@ export async function parseWithOpenDataLoader(
       opts.hybridMode ??
       (opts.enrichFormula || opts.enrichPictureDescription ? "full" : undefined);
 
+    // Extract the ENTIRE document. `convert` runs the OpenDataLoader Java CLI to completion
+    // with no timeout — every page/element is processed no matter how long the PDF takes.
+    // We request both JSON (every layout element, all pages) and Markdown so downstream code
+    // can recover the full text even if one representation is sparse.
     await convert([pdfPath], {
       outputDir: workDir,
       format: "json,markdown",
@@ -250,12 +269,19 @@ export async function parseWithOpenDataLoader(
     const articleFields =
       parsedJson != null ? extractFieldsFromOdlJson(parsedJson, md) : extractFieldsFromVlmMarkdown(md);
 
+    // Keep whichever representation yields more text so we never drop content: the Markdown
+    // render or the full element-by-element JSON text. Falls back to raw JSON as a last resort.
+    const mdText = markdownToPlainText(md);
+    const jsonText = parsedJson != null ? fullTextFromOdlJson(parsedJson) : "";
+    const normalizedText =
+      (jsonText.length > mdText.length ? jsonText : mdText) || markdownToPlainText(jsonRaw);
+
     return {
       engine: "opendataloader",
       model: `opendataloader@${ver}`,
       format: "json",
       rawPayload,
-      normalizedText: markdownToPlainText(md || jsonRaw),
+      normalizedText,
       teiXml: null,
       articleFields,
     };

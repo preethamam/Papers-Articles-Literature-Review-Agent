@@ -22,6 +22,7 @@ import {
 } from "../db.js";
 import { parsePdfWithEngine, coerceEngine } from "../lib/pdfParsers/index.js";
 import { pickIntroSummaryLit } from "../lib/reviewPick.js";
+import { applyRawTextCoverage } from "../lib/benchmark/applyCoverage.js";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 const router = Router();
@@ -224,6 +225,10 @@ router.get("/:id", (req: Request, res: Response) => {
         normalized_text: latest.normalized_text,
         payload_json: latest.payload_json?.slice(0, 500_000) ?? null,
         created_at: latest.created_at,
+        extracted_chars: latest.extracted_chars ?? null,
+        baseline_chars: latest.baseline_chars ?? null,
+        coverage_pct: latest.coverage_pct ?? null,
+        coverage_method: latest.coverage_method ?? null,
       }
     : null;
   res.json({ ...article, reviews, parse_output });
@@ -371,7 +376,7 @@ router.post("/batch", upload.array("pdfs", 200), async (req: Request, res: Respo
         parser_engine: parsed.engine,
       });
 
-      insertParseOutput({
+      const parseOutputId = insertParseOutput({
         article_id: id,
         parser_engine: parsed.engine,
         parser_model: parsed.model,
@@ -381,6 +386,19 @@ router.post("/batch", upload.array("pdfs", 200), async (req: Request, res: Respo
         is_primary: true,
       });
 
+      let coveragePct: number | null = null;
+      try {
+        const coverage = await applyRawTextCoverage({
+          articleId: id,
+          pdfBuffer: file.buffer,
+          extractedText: parsed.normalizedText,
+          parseOutputId,
+        });
+        coveragePct = coverage.coverage_pct;
+      } catch (covErr) {
+        console.warn("[batch] coverage failed:", covErr instanceof Error ? covErr.message : covErr);
+      }
+
       send("progress", {
         current: i + 1,
         total: files.length,
@@ -388,6 +406,7 @@ router.post("/batch", upload.array("pdfs", 200), async (req: Request, res: Respo
         status: "done",
         engine,
         format: parsed.format,
+        coverage_pct: coveragePct,
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Parse failed";

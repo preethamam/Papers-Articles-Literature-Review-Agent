@@ -34,6 +34,23 @@ export function folderFromPdfPath(pdfPath: string | null | undefined): string | 
   return n.slice(0, i) || null;
 }
 
+function parseOutputColumnNames(database: Database.Database): Set<string> {
+  const rows = database.prepare("PRAGMA table_info(article_parse_outputs)").all() as Array<{ name: string }>;
+  return new Set(rows.map((r) => r.name));
+}
+
+function migrateParseOutputCoverageColumns(database: Database.Database) {
+  const hasTable = database
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='article_parse_outputs'")
+    .get() as { name?: string } | undefined;
+  if (!hasTable?.name) return;
+  const names = parseOutputColumnNames(database);
+  if (!names.has("extracted_chars")) database.exec("ALTER TABLE article_parse_outputs ADD COLUMN extracted_chars INTEGER");
+  if (!names.has("baseline_chars")) database.exec("ALTER TABLE article_parse_outputs ADD COLUMN baseline_chars INTEGER");
+  if (!names.has("coverage_pct")) database.exec("ALTER TABLE article_parse_outputs ADD COLUMN coverage_pct REAL");
+  if (!names.has("coverage_method")) database.exec("ALTER TABLE article_parse_outputs ADD COLUMN coverage_method TEXT");
+}
+
 function migrateArticlesColumns(database: Database.Database) {
   const names = articleColumnNames(database);
   if (!names.has("year")) database.exec("ALTER TABLE articles ADD COLUMN year INTEGER");
@@ -75,6 +92,9 @@ function migrateArticlesColumns(database: Database.Database) {
           AND EXISTS (SELECT 1 FROM article_parse_outputs apo2 WHERE apo2.article_id = articles.id)
       `);
     }
+  }
+  if (!names.has("baseline_text")) {
+    database.exec("ALTER TABLE articles ADD COLUMN baseline_text TEXT");
   }
 }
 
@@ -176,8 +196,24 @@ function initSchema(database: Database.Database) {
       created_at TEXT DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_parse_outputs_article ON article_parse_outputs(article_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS benchmarks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+      parser_engine TEXT,
+      ground_truth TEXT NOT NULL,
+      extracted_text TEXT NOT NULL,
+      length_ratio REAL,
+      token_recall REAL,
+      trigram_cosine REAL,
+      llm_score REAL,
+      llm_report TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_benchmarks_created ON benchmarks(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_benchmarks_article ON benchmarks(article_id, created_at DESC);
   `);
   migrateArticlesColumns(database);
+  migrateParseOutputCoverageColumns(database);
   migrateReviewsReviewDepth(database);
   migrateDefaultParserEngine(database);
   migrateDeprecatedDefaultModels(database);
@@ -198,6 +234,13 @@ export interface Article {
   links_json?: string | null;
   folder?: string | null;
   parser_engine?: string | null;
+  /** Raw PDF text-layer baseline (may be large; omit from list queries). */
+  baseline_text?: string | null;
+  /** From latest parse output when joined for list/detail. */
+  coverage_pct?: number | null;
+  coverage_method?: string | null;
+  extracted_chars?: number | null;
+  baseline_chars?: number | null;
 }
 
 export interface Review {
@@ -227,49 +270,76 @@ export function getArticles(filters: ArticleFilters = {}): Article[] {
   const database = getDb();
   const includeXml = filters.include_xml !== false;
   const selectCols = includeXml
-    ? "id, title, authors, abstract, pdf_path, xml, parsed_at, model_used, year, venue_type, venue_name, links_json, folder, parser_engine"
-    : "id, title, authors, abstract, pdf_path, NULL AS xml, parsed_at, model_used, year, venue_type, venue_name, links_json, folder, parser_engine";
-  let sql = `SELECT ${selectCols} FROM articles WHERE 1=1`;
+    ? `a.id, a.title, a.authors, a.abstract, a.pdf_path, a.xml, a.parsed_at, a.model_used,
+       a.year, a.venue_type, a.venue_name, a.links_json, a.folder, a.parser_engine,
+       cov.coverage_pct, cov.coverage_method, cov.extracted_chars, cov.baseline_chars`
+    : `a.id, a.title, a.authors, a.abstract, a.pdf_path, NULL AS xml, a.parsed_at, a.model_used,
+       a.year, a.venue_type, a.venue_name, a.links_json, a.folder, a.parser_engine,
+       cov.coverage_pct, cov.coverage_method, cov.extracted_chars, cov.baseline_chars`;
+  let sql = `
+    SELECT ${selectCols}
+    FROM articles a
+    LEFT JOIN article_parse_outputs cov ON cov.id = (
+      SELECT apo.id FROM article_parse_outputs apo
+      WHERE apo.article_id = a.id
+      ORDER BY apo.is_primary DESC, apo.created_at DESC
+      LIMIT 1
+    )
+    WHERE 1=1`;
   const params: (string | number)[] = [];
   if (filters.search) {
     sql +=
-      " AND (title LIKE ? OR abstract LIKE ? OR authors LIKE ? OR IFNULL(venue_name,'') LIKE ? OR IFNULL(links_json,'') LIKE ? OR IFNULL(folder,'') LIKE ?)";
+      " AND (a.title LIKE ? OR a.abstract LIKE ? OR a.authors LIKE ? OR IFNULL(a.venue_name,'') LIKE ? OR IFNULL(a.links_json,'') LIKE ? OR IFNULL(a.folder,'') LIKE ?)";
     const term = `%${filters.search}%`;
     params.push(term, term, term, term, term, term);
   }
   if (filters.year_min != null && Number.isFinite(filters.year_min)) {
-    sql += " AND year IS NOT NULL AND year >= ?";
+    sql += " AND a.year IS NOT NULL AND a.year >= ?";
     params.push(filters.year_min);
   }
   if (filters.year_max != null && Number.isFinite(filters.year_max)) {
-    sql += " AND year IS NOT NULL AND year <= ?";
+    sql += " AND a.year IS NOT NULL AND a.year <= ?";
     params.push(filters.year_max);
   }
   if (filters.venue_type && filters.venue_type.trim() && filters.venue_type !== "all") {
-    sql += " AND IFNULL(venue_type,'') = ?";
+    sql += " AND IFNULL(a.venue_type,'') = ?";
     params.push(filters.venue_type.trim());
   }
   if (filters.folder === "__root__") {
-    sql += " AND (folder IS NULL OR TRIM(IFNULL(folder,'')) = '')";
+    sql += " AND (a.folder IS NULL OR TRIM(IFNULL(a.folder,'')) = '')";
   } else if (filters.folder != null && filters.folder.trim() !== "") {
-    sql += " AND folder = ?";
+    sql += " AND a.folder = ?";
     params.push(filters.folder.trim());
   }
   const order = filters.order === "asc" ? "ASC" : "DESC";
   if (filters.sort === "folder") {
-    sql += ` ORDER BY IFNULL(folder,'') ${order}, parsed_at DESC`;
+    sql += ` ORDER BY IFNULL(a.folder,'') ${order}, a.parsed_at DESC`;
   } else {
-    const sortCol = filters.sort === "title" ? "title" : "parsed_at";
+    const sortCol = filters.sort === "title" ? "a.title" : "a.parsed_at";
     sql += ` ORDER BY ${sortCol} ${order}`;
   }
   return database.prepare(sql).all(...params) as Article[];
 }
 
-export function getArticle(id: string): Article | null {
+export function getArticle(id: string, opts?: { includeBaselineText?: boolean }): Article | null {
   const database = getDb();
-  const row = database.prepare(
-    "SELECT id, title, authors, abstract, pdf_path, xml, parsed_at, model_used, year, venue_type, venue_name, links_json, folder, parser_engine FROM articles WHERE id = ?"
-  ).get(id) as Article | undefined;
+  const baselineCol = opts?.includeBaselineText ? ", a.baseline_text" : "";
+  const row = database
+    .prepare(
+      `SELECT a.id, a.title, a.authors, a.abstract, a.pdf_path, a.xml, a.parsed_at, a.model_used,
+              a.year, a.venue_type, a.venue_name, a.links_json, a.folder, a.parser_engine,
+              cov.coverage_pct, cov.coverage_method, cov.extracted_chars, cov.baseline_chars
+              ${baselineCol}
+       FROM articles a
+       LEFT JOIN article_parse_outputs cov ON cov.id = (
+         SELECT apo.id FROM article_parse_outputs apo
+         WHERE apo.article_id = a.id
+         ORDER BY apo.is_primary DESC, apo.created_at DESC
+         LIMIT 1
+       )
+       WHERE a.id = ?`,
+    )
+    .get(id) as Article | undefined;
   return row ?? null;
 }
 
@@ -359,8 +429,14 @@ export function upsertArticle(article: {
     article.venue_name ?? null,
     article.links_json ?? null,
     article.folder ?? null,
-    article.parser_engine ?? null
+    article.parser_engine ?? null,
   );
+}
+
+/** Overwrite raw PDF text-layer baseline (empty string allowed for scanned PDFs). */
+export function setArticleBaselineText(articleId: string, baselineText: string): void {
+  const database = getDb();
+  database.prepare("UPDATE articles SET baseline_text = ? WHERE id = ?").run(baselineText, articleId);
 }
 
 export type ArticleExportRow = {
@@ -487,6 +563,10 @@ export interface ArticleParseOutput {
   normalized_text: string | null;
   is_primary: number;
   created_at: string;
+  extracted_chars?: number | null;
+  baseline_chars?: number | null;
+  coverage_pct?: number | null;
+  coverage_method?: string | null;
 }
 
 export function insertParseOutput(row: {
@@ -497,6 +577,10 @@ export function insertParseOutput(row: {
   payload_json?: string | null;
   normalized_text?: string | null;
   is_primary?: boolean;
+  extracted_chars?: number | null;
+  baseline_chars?: number | null;
+  coverage_pct?: number | null;
+  coverage_method?: string | null;
 }): number {
   const database = getDb();
   if (row.is_primary) {
@@ -507,8 +591,9 @@ export function insertParseOutput(row: {
   const info = database
     .prepare(
       `INSERT INTO article_parse_outputs
-        (article_id, parser_engine, parser_model, output_format, payload_json, normalized_text, is_primary)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        (article_id, parser_engine, parser_model, output_format, payload_json, normalized_text, is_primary,
+         extracted_chars, baseline_chars, coverage_pct, coverage_method)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       row.article_id,
@@ -518,15 +603,45 @@ export function insertParseOutput(row: {
       row.payload_json ?? null,
       row.normalized_text ?? null,
       row.is_primary ? 1 : 0,
+      row.extracted_chars ?? null,
+      row.baseline_chars ?? null,
+      row.coverage_pct ?? null,
+      row.coverage_method ?? null,
     );
   return Number(info.lastInsertRowid);
+}
+
+export function updateParseOutputCoverage(
+  id: number,
+  coverage: {
+    extracted_chars: number | null;
+    baseline_chars: number | null;
+    coverage_pct: number | null;
+    coverage_method: string | null;
+  },
+): void {
+  const database = getDb();
+  database
+    .prepare(
+      `UPDATE article_parse_outputs
+       SET extracted_chars = ?, baseline_chars = ?, coverage_pct = ?, coverage_method = ?
+       WHERE id = ?`,
+    )
+    .run(
+      coverage.extracted_chars,
+      coverage.baseline_chars,
+      coverage.coverage_pct,
+      coverage.coverage_method,
+      id,
+    );
 }
 
 export function getLatestParseOutput(articleId: string): ArticleParseOutput | null {
   const database = getDb();
   const row = database
     .prepare(
-      `SELECT id, article_id, parser_engine, parser_model, output_format, payload_json, normalized_text, is_primary, created_at
+      `SELECT id, article_id, parser_engine, parser_model, output_format, payload_json, normalized_text,
+              is_primary, created_at, extracted_chars, baseline_chars, coverage_pct, coverage_method
        FROM article_parse_outputs
        WHERE article_id = ?
        ORDER BY is_primary DESC, created_at DESC
@@ -540,10 +655,98 @@ export function listParseOutputs(articleId: string): ArticleParseOutput[] {
   const database = getDb();
   return database
     .prepare(
-      `SELECT id, article_id, parser_engine, parser_model, output_format, payload_json, normalized_text, is_primary, created_at
+      `SELECT id, article_id, parser_engine, parser_model, output_format, payload_json, normalized_text,
+              is_primary, created_at, extracted_chars, baseline_chars, coverage_pct, coverage_method
        FROM article_parse_outputs
        WHERE article_id = ?
        ORDER BY created_at DESC`,
     )
     .all(articleId) as ArticleParseOutput[];
+}
+
+// -------- Parser benchmarks --------
+
+export interface BenchmarkRow {
+  id: number;
+  article_id: string;
+  parser_engine: string | null;
+  ground_truth: string;
+  extracted_text: string;
+  length_ratio: number | null;
+  token_recall: number | null;
+  trigram_cosine: number | null;
+  llm_score: number | null;
+  llm_report: string | null;
+  created_at: string;
+  article_title?: string | null;
+}
+
+export function insertBenchmark(row: {
+  article_id: string;
+  parser_engine?: string | null;
+  ground_truth: string;
+  extracted_text: string;
+  length_ratio?: number | null;
+  token_recall?: number | null;
+  trigram_cosine?: number | null;
+  llm_score?: number | null;
+  llm_report?: string | null;
+}): number {
+  const database = getDb();
+  const info = database
+    .prepare(
+      `INSERT INTO benchmarks
+        (article_id, parser_engine, ground_truth, extracted_text,
+         length_ratio, token_recall, trigram_cosine, llm_score, llm_report)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      row.article_id,
+      row.parser_engine ?? null,
+      row.ground_truth,
+      row.extracted_text,
+      row.length_ratio ?? null,
+      row.token_recall ?? null,
+      row.trigram_cosine ?? null,
+      row.llm_score ?? null,
+      row.llm_report ?? null,
+    );
+  return Number(info.lastInsertRowid);
+}
+
+export function listBenchmarks(limit = 100): BenchmarkRow[] {
+  const database = getDb();
+  const n = Math.max(1, Math.min(500, Math.floor(limit)));
+  return database
+    .prepare(
+      `SELECT b.id, b.article_id, b.parser_engine, b.ground_truth, b.extracted_text,
+              b.length_ratio, b.token_recall, b.trigram_cosine, b.llm_score, b.llm_report, b.created_at,
+              a.title AS article_title
+       FROM benchmarks b
+       LEFT JOIN articles a ON a.id = b.article_id
+       ORDER BY b.created_at DESC
+       LIMIT ?`,
+    )
+    .all(n) as BenchmarkRow[];
+}
+
+export function getBenchmark(id: number): BenchmarkRow | null {
+  const database = getDb();
+  const row = database
+    .prepare(
+      `SELECT b.id, b.article_id, b.parser_engine, b.ground_truth, b.extracted_text,
+              b.length_ratio, b.token_recall, b.trigram_cosine, b.llm_score, b.llm_report, b.created_at,
+              a.title AS article_title
+       FROM benchmarks b
+       LEFT JOIN articles a ON a.id = b.article_id
+       WHERE b.id = ?`,
+    )
+    .get(id) as BenchmarkRow | undefined;
+  return row ?? null;
+}
+
+export function deleteBenchmark(id: number): boolean {
+  const database = getDb();
+  const info = database.prepare("DELETE FROM benchmarks WHERE id = ?").run(id);
+  return Number(info.changes ?? 0) > 0;
 }

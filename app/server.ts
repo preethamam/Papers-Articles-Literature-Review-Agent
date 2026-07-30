@@ -14,6 +14,7 @@ import metaRouter from "./routes/meta.js";
 import ollamaRouter from "./routes/ollama.js";
 import opendataloaderRouter from "./routes/opendataloader.js";
 import ocrSidecarsRouter from "./routes/ocrSidecars.js";
+import benchmarkRouter from "./routes/benchmark.js";
 
 const APP_DIR = getAppDir();
 const ROOT = path.join(APP_DIR, "..");
@@ -37,6 +38,7 @@ app.use("/api/meta", metaRouter);
 app.use("/api/ollama", ollamaRouter);
 app.use("/api/opendataloader", opendataloaderRouter);
 app.use("/api/ocr", ocrSidecarsRouter);
+app.use("/api/benchmark", benchmarkRouter);
 
 app.use(express.static(publicDir));
 
