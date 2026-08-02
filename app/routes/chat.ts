@@ -12,6 +12,7 @@ import {
 } from "../lib/prompts.js";
 import { validateCiteTargets } from "../lib/chatCiteGuard.js";
 import { relatedWorkPassesRigor } from "../lib/relatedWorkQualityGate.js";
+import { runRelatedWorksAgent } from "../lib/relatedWorksAgent/runRelatedWorksAgent.js";
 import { DEFAULT_MODEL_ID } from "../lib/modelDefaults.js";
 import {
   buildChatModelRequest,
@@ -113,6 +114,80 @@ router.post("/", async (req: Request, res: Response) => {
   });
 
   const allowedCiteIds = new Set(articleIds);
+
+  // Related Works compile now runs the multi-step agent (outline → draft → critique → revise)
+  // instead of a single stream, emitting stage events so the UI can show progress.
+  if (mode === "related_work_compile" && articleIds.length >= 2) {
+    try {
+      const { finalText } = await runRelatedWorksAgent({
+        apiKey,
+        model: requestedModel,
+        articleIds,
+        message,
+        detailLevel,
+        docBlock,
+        isAborted: () => clientAborted,
+        onEvent: (ev) => {
+          if (clientAborted) return;
+          if (ev.type === "content") {
+            res.write(`data: ${JSON.stringify({ content: ev.content })}\n\n`);
+          } else if (ev.type === "stage") {
+            res.write(`data: ${JSON.stringify({ stage: ev.stage, note: ev.note })}\n\n`);
+          } else if (ev.type === "usage") {
+            res.write(`data: ${JSON.stringify({ usage: ev.usage })}\n\n`);
+          }
+        },
+      });
+
+      if (clientAborted) {
+        res.end();
+        return;
+      }
+
+      if (!finalText.trim()) {
+        res.write(
+          `data: ${JSON.stringify({
+            error: "Related Works agent produced no text. Try again or raise the detail level.",
+          })}\n\n`,
+        );
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+      }
+
+      const citeCheck = validateCiteTargets(finalText, allowedCiteIds);
+      if (!citeCheck.ok) {
+        res.write(
+          `data: ${JSON.stringify({
+            content: `\n\n[Citation check] Unknown cite target(s): ${citeCheck.invalid.join(", ")}. For related works, every paper-specific claim should use \`[n](cite:INTERNAL_ID)\` with a valid Internal ID from the context.`,
+          })}\n\n`,
+        );
+      }
+      if (!relatedWorkPassesRigor(finalText, articleIds.length)) {
+        res.write(
+          `data: ${JSON.stringify({
+            content:
+              "\n\n_[Rigor warning: this response may be shorter than the heuristic target, may lack clear Markdown structure, or may use too few inline citations. Try **Compile related works** again, or raise the detail level.]_\n",
+          })}\n\n`,
+        );
+      }
+
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    } catch (err: unknown) {
+      let msg = err instanceof Error ? err.message : "Related Works agent error";
+      const extra = err && typeof err === "object" && "body" in err ? (err as { body?: unknown }).body : null;
+      if (extra && typeof extra === "object" && extra !== null && "error" in extra) {
+        const oe = (extra as { error?: { message?: string; metadata?: { raw?: string } } }).error;
+        if (oe?.metadata?.raw) msg = oe.metadata.raw;
+        else if (oe?.message) msg = oe.message;
+      }
+      res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+      res.end();
+      return;
+    }
+  }
 
   try {
     const openrouter = createOpenRouter(apiKey);

@@ -51,6 +51,20 @@ function migrateParseOutputCoverageColumns(database: Database.Database) {
   if (!names.has("coverage_method")) database.exec("ALTER TABLE article_parse_outputs ADD COLUMN coverage_method TEXT");
 }
 
+function migrateBenchmarkMetricColumns(database: Database.Database) {
+  const hasTable = database
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='benchmarks'")
+    .get() as { name?: string } | undefined;
+  if (!hasTable?.name) return;
+  const rows = database.prepare("PRAGMA table_info(benchmarks)").all() as Array<{ name: string }>;
+  const names = new Set(rows.map((r) => r.name));
+  if (!names.has("token_precision")) database.exec("ALTER TABLE benchmarks ADD COLUMN token_precision REAL");
+  if (!names.has("token_f1")) database.exec("ALTER TABLE benchmarks ADD COLUMN token_f1 REAL");
+  if (!names.has("edit_similarity")) database.exec("ALTER TABLE benchmarks ADD COLUMN edit_similarity REAL");
+  if (!names.has("section_hit_rate")) database.exec("ALTER TABLE benchmarks ADD COLUMN section_hit_rate REAL");
+  if (!names.has("batch_id")) database.exec("ALTER TABLE benchmarks ADD COLUMN batch_id TEXT");
+}
+
 function migrateArticlesColumns(database: Database.Database) {
   const names = articleColumnNames(database);
   if (!names.has("year")) database.exec("ALTER TABLE articles ADD COLUMN year INTEGER");
@@ -205,6 +219,11 @@ function initSchema(database: Database.Database) {
       length_ratio REAL,
       token_recall REAL,
       trigram_cosine REAL,
+      token_precision REAL,
+      token_f1 REAL,
+      edit_similarity REAL,
+      section_hit_rate REAL,
+      batch_id TEXT,
       llm_score REAL,
       llm_report TEXT,
       created_at TEXT DEFAULT (datetime('now'))
@@ -214,6 +233,7 @@ function initSchema(database: Database.Database) {
   `);
   migrateArticlesColumns(database);
   migrateParseOutputCoverageColumns(database);
+  migrateBenchmarkMetricColumns(database);
   migrateReviewsReviewDepth(database);
   migrateDefaultParserEngine(database);
   migrateDeprecatedDefaultModels(database);
@@ -675,11 +695,22 @@ export interface BenchmarkRow {
   length_ratio: number | null;
   token_recall: number | null;
   trigram_cosine: number | null;
+  token_precision: number | null;
+  token_f1: number | null;
+  edit_similarity: number | null;
+  section_hit_rate: number | null;
+  batch_id: string | null;
   llm_score: number | null;
   llm_report: string | null;
   created_at: string;
   article_title?: string | null;
 }
+
+const BENCHMARK_COLUMNS = `b.id, b.article_id, b.parser_engine, b.ground_truth, b.extracted_text,
+              b.length_ratio, b.token_recall, b.trigram_cosine,
+              b.token_precision, b.token_f1, b.edit_similarity, b.section_hit_rate, b.batch_id,
+              b.llm_score, b.llm_report, b.created_at,
+              a.title AS article_title`;
 
 export function insertBenchmark(row: {
   article_id: string;
@@ -689,6 +720,11 @@ export function insertBenchmark(row: {
   length_ratio?: number | null;
   token_recall?: number | null;
   trigram_cosine?: number | null;
+  token_precision?: number | null;
+  token_f1?: number | null;
+  edit_similarity?: number | null;
+  section_hit_rate?: number | null;
+  batch_id?: string | null;
   llm_score?: number | null;
   llm_report?: string | null;
 }): number {
@@ -697,8 +733,10 @@ export function insertBenchmark(row: {
     .prepare(
       `INSERT INTO benchmarks
         (article_id, parser_engine, ground_truth, extracted_text,
-         length_ratio, token_recall, trigram_cosine, llm_score, llm_report)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         length_ratio, token_recall, trigram_cosine,
+         token_precision, token_f1, edit_similarity, section_hit_rate, batch_id,
+         llm_score, llm_report)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       row.article_id,
@@ -708,6 +746,11 @@ export function insertBenchmark(row: {
       row.length_ratio ?? null,
       row.token_recall ?? null,
       row.trigram_cosine ?? null,
+      row.token_precision ?? null,
+      row.token_f1 ?? null,
+      row.edit_similarity ?? null,
+      row.section_hit_rate ?? null,
+      row.batch_id ?? null,
       row.llm_score ?? null,
       row.llm_report ?? null,
     );
@@ -719,9 +762,7 @@ export function listBenchmarks(limit = 100): BenchmarkRow[] {
   const n = Math.max(1, Math.min(500, Math.floor(limit)));
   return database
     .prepare(
-      `SELECT b.id, b.article_id, b.parser_engine, b.ground_truth, b.extracted_text,
-              b.length_ratio, b.token_recall, b.trigram_cosine, b.llm_score, b.llm_report, b.created_at,
-              a.title AS article_title
+      `SELECT ${BENCHMARK_COLUMNS}
        FROM benchmarks b
        LEFT JOIN articles a ON a.id = b.article_id
        ORDER BY b.created_at DESC
@@ -734,9 +775,7 @@ export function getBenchmark(id: number): BenchmarkRow | null {
   const database = getDb();
   const row = database
     .prepare(
-      `SELECT b.id, b.article_id, b.parser_engine, b.ground_truth, b.extracted_text,
-              b.length_ratio, b.token_recall, b.trigram_cosine, b.llm_score, b.llm_report, b.created_at,
-              a.title AS article_title
+      `SELECT ${BENCHMARK_COLUMNS}
        FROM benchmarks b
        LEFT JOIN articles a ON a.id = b.article_id
        WHERE b.id = ?`,

@@ -8,17 +8,20 @@ import {
   Loader2,
   Upload,
   AlertCircle,
+  Layers,
 } from 'lucide-react'
 import {
   getArticles,
   getArticle,
   listBenchmarks,
   compareBenchmark,
+  batchCompareBenchmark,
   deleteBenchmark,
   type Article,
   type ArticleWithReviews,
   type BenchmarkCompareResult,
   type BenchmarkListItem,
+  type BatchCompareResult,
 } from '@/lib/api'
 import { parserEngineLabel } from '@/lib/parseOutputDisplay'
 
@@ -60,6 +63,10 @@ export default function Benchmark() {
   const [history, setHistory] = useState<BenchmarkListItem[]>([])
   const [historyLoading, setHistoryLoading] = useState(true)
   const [dragOver, setDragOver] = useState(false)
+  const [batchRunning, setBatchRunning] = useState(false)
+  const [batchDragOver, setBatchDragOver] = useState(false)
+  const [batchResult, setBatchResult] = useState<BatchCompareResult | null>(null)
+  const [batchError, setBatchError] = useState<string | null>(null)
 
   const loadHistory = useCallback(() => {
     setHistoryLoading(true)
@@ -151,6 +158,32 @@ export default function Benchmark() {
       setError(msg)
     } finally {
       setRunning(false)
+    }
+  }
+
+  const runBatch = async (files: File[]) => {
+    const accepted = files.filter((f) => {
+      const n = f.name.toLowerCase()
+      return n.endsWith('.txt') || n.endsWith('.md') || f.type.startsWith('text/')
+    })
+    if (accepted.length === 0) {
+      setBatchError('Drop one or more .txt / .md files (named to match library PDFs)')
+      return
+    }
+    setBatchRunning(true)
+    setBatchError(null)
+    setBatchResult(null)
+    try {
+      const res = await batchCompareBenchmark(accepted)
+      setBatchResult(res)
+      loadHistory()
+    } catch (e: unknown) {
+      const msg =
+        (e as { response?: { data?: { error?: string } } })?.response?.data?.error ||
+        (e instanceof Error ? e.message : 'Batch compare failed')
+      setBatchError(msg)
+    } finally {
+      setBatchRunning(false)
     }
   }
 
@@ -250,6 +283,10 @@ export default function Benchmark() {
         <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-200">
           2. Ground truth (.txt / .md)
         </h2>
+        <p className="text-[12px] text-slate-500 dark:text-slate-400 -mt-1">
+          Upload <span className="font-medium">.txt</span> or <span className="font-medium">.md</span> ground
+          truth (plain text or Markdown). Do not upload TEI/XML — both sides are compared as plain text.
+        </p>
         <div
           onDragOver={(e) => {
             e.preventDefault()
@@ -337,10 +374,14 @@ export default function Benchmark() {
               GT chars (normalized)
             </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <MetricCard label="Length ratio" value={result.length_ratio.toFixed(3)} hint="extracted ÷ ground truth" />
             <MetricCard label="Token recall" value={result.token_recall.toFixed(3)} hint="GT tokens found in extract" />
+            <MetricCard label="Token precision" value={result.token_precision.toFixed(3)} hint="extract tokens in GT" />
+            <MetricCard label="Token F1" value={result.token_f1.toFixed(3)} hint="precision + recall" />
             <MetricCard label="Trigram cosine" value={result.trigram_cosine.toFixed(3)} hint="char 3-gram similarity" />
+            <MetricCard label="Edit similarity" value={result.edit_similarity.toFixed(3)} hint="1 − norm. Levenshtein" />
+            <MetricCard label="Section hit rate" value={result.section_hit_rate.toFixed(3)} hint="GT headings found" />
           </div>
           {result.llm && (
             <div className="rounded-xl border border-violet-200 dark:border-violet-900 bg-violet-50/50 dark:bg-violet-950/30 px-4 py-3 text-[13px]">
@@ -390,6 +431,125 @@ export default function Benchmark() {
           )}
         </section>
       )}
+
+      <section className="space-y-3">
+        <div className="flex items-center gap-2">
+          <Layers className="w-4 h-4 text-blue-500" />
+          <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-200">Batch evaluate</h2>
+        </div>
+        <p className="text-[12px] text-slate-500 dark:text-slate-400">
+          Drop many ground-truth files at once. Each file is auto-paired to a library article by matching
+          the filename stem to the article&apos;s PDF name (e.g. <code>paper-1.md</code> → <code>paper-1.pdf</code>).
+        </p>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault()
+            setBatchDragOver(true)
+          }}
+          onDragLeave={() => setBatchDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault()
+            setBatchDragOver(false)
+            const files = Array.from(e.dataTransfer.files ?? [])
+            if (files.length) void runBatch(files)
+          }}
+          className={`rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${
+            batchDragOver
+              ? 'border-blue-400 bg-blue-50/50 dark:bg-blue-950/20'
+              : 'border-slate-200 dark:border-slate-700 bg-slate-50/40 dark:bg-slate-900/30'
+          }`}
+        >
+          {batchRunning ? (
+            <Loader2 className="w-5 h-5 mx-auto text-blue-500 animate-spin" />
+          ) : (
+            <Upload className="w-5 h-5 mx-auto text-slate-400 mb-2" />
+          )}
+          <p className="text-[13px] text-slate-600 dark:text-slate-300">
+            Drop multiple .txt / .md files here, or choose files
+          </p>
+          <label className="inline-flex mt-2 text-[12px] text-blue-600 dark:text-blue-400 cursor-pointer hover:underline">
+            Choose files
+            <input
+              type="file"
+              multiple
+              accept=".txt,.md,text/plain,text/markdown"
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? [])
+                if (files.length) void runBatch(files)
+              }}
+            />
+          </label>
+        </div>
+        {batchError && (
+          <p className="text-sm text-red-600 dark:text-red-400 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            {batchError}
+          </p>
+        )}
+        {batchResult && (
+          <div className="space-y-3">
+            {batchResult.matched.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+                <table className="w-full text-[12px]">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-slate-900/80 text-left text-slate-500">
+                      <th className="px-3 py-2 font-medium">File</th>
+                      <th className="px-3 py-2 font-medium">Article</th>
+                      <th className="px-3 py-2 font-medium">Coverage</th>
+                      <th className="px-3 py-2 font-medium">Recall</th>
+                      <th className="px-3 py-2 font-medium">F1</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {batchResult.matched.map((m) => (
+                      <tr
+                        key={m.id}
+                        className="border-t border-slate-100 dark:border-slate-800"
+                      >
+                        <td className="px-3 py-2 text-slate-600 dark:text-slate-300 line-clamp-1">{m.filename}</td>
+                        <td className="px-3 py-2">
+                          <Link
+                            to={`/library/article/${m.article_id}`}
+                            className="text-blue-600 dark:text-blue-400 hover:underline line-clamp-1"
+                          >
+                            {m.article_title || m.article_id}
+                          </Link>
+                        </td>
+                        <td className={`px-3 py-2 tabular-nums font-medium ${coverageColor(m.coverage_pct)}`}>
+                          {m.coverage_pct}%
+                        </td>
+                        <td className="px-3 py-2 tabular-nums text-slate-700 dark:text-slate-200">
+                          {m.token_recall.toFixed(2)}
+                        </td>
+                        <td className="px-3 py-2 tabular-nums text-slate-700 dark:text-slate-200">
+                          {m.token_f1.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {(batchResult.unmatched_truths.length > 0 || batchResult.collisions.length > 0) && (
+              <div className="rounded-xl border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 px-4 py-3 text-[12px] text-slate-700 dark:text-slate-200 space-y-1">
+                {batchResult.unmatched_truths.length > 0 && (
+                  <p>
+                    <span className="font-semibold">Unmatched files:</span>{' '}
+                    {batchResult.unmatched_truths.map((u) => u.filename).join(', ')}
+                  </p>
+                )}
+                {batchResult.collisions.length > 0 && (
+                  <p>
+                    <span className="font-semibold">Ambiguous stems (skipped):</span>{' '}
+                    {batchResult.collisions.join(', ')}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-200">History</h2>

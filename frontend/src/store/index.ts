@@ -5,6 +5,8 @@ import { pushPromptHistoryEntry } from '@/lib/promptHistory'
 export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
+  /** Transient agent stage note (e.g. "Drafting the section") shown while streaming. */
+  status?: string
   sources?: Array<{
     title: string
     year?: number
@@ -20,6 +22,7 @@ interface AppState {
   promptHistory: string[]
   addMessage: (msg: ChatMessage) => void
   updateLastAssistant: (token: string) => void
+  setLastAssistantStatus: (status?: string) => void
   setLastSources: (sources: ChatMessage['sources']) => void
   pushPromptHistory: (prompt: string) => void
   clearChat: () => void
@@ -38,6 +41,15 @@ export const useAppStore = create<AppState>()(
           const last = history[history.length - 1]
           if (last?.role === 'assistant') {
             history[history.length - 1] = { ...last, content: last.content + token }
+          }
+          return { chatHistory: history }
+        }),
+      setLastAssistantStatus: (status) =>
+        set((s) => {
+          const history = [...s.chatHistory]
+          const last = history[history.length - 1]
+          if (last?.role === 'assistant') {
+            history[history.length - 1] = { ...last, status }
           }
           return { chatHistory: history }
         }),

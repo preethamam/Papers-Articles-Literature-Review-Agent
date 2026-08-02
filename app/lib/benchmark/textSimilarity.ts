@@ -6,7 +6,15 @@
 export type ExtractionScore = {
   lengthRatio: number;
   tokenRecall: number;
+  /** Fraction of extracted tokens that appear in ground truth (flags hallucinated/extra text). */
+  tokenPrecision: number;
+  /** Harmonic mean of token precision + recall. */
+  tokenF1: number;
   trigramCosine: number;
+  /** 1 − normalized Levenshtein distance on a capped character window. */
+  editSimilarity: number;
+  /** Fraction of ground-truth heading-like lines whose text is present in the extract. */
+  sectionHitRate: number;
   /** Headline % for UI (0–100). Blend of length, token recall, trigram cosine. */
   coveragePct: number;
   groundTruthChars: number;
@@ -99,6 +107,70 @@ function clamp01(n: number): number {
   return Math.max(0, Math.min(1, n));
 }
 
+/** Levenshtein distance with two rolling rows (O(n·m) time, O(min) space). */
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+  let prev = new Array<number>(b.length + 1);
+  let curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= b.length; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[b.length];
+}
+
+/** 1 − normalized edit distance on a capped window (keeps long docs cheap). */
+function editSimilarityScore(gtNorm: string, exNorm: string, cap = 4000): number {
+  const a = gtNorm.length > cap ? gtNorm.slice(0, cap) : gtNorm;
+  const b = exNorm.length > cap ? exNorm.slice(0, cap) : exNorm;
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen === 0) return 1;
+  return clamp01(1 - levenshtein(a, b) / maxLen);
+}
+
+/** Pull heading-like lines from raw ground truth (markdown, ALL-CAPS, or numbered). */
+function extractHeadings(gtRaw: string): string[] {
+  const heads: string[] = [];
+  for (const rawLine of gtRaw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.length < 3 || line.length > 120) continue;
+    let head = "";
+    const md = line.match(/^#{1,6}\s+(.+)$/);
+    const numbered = line.match(/^\d+(?:\.\d+)*\.?\s+(.+)$/);
+    if (md) {
+      head = md[1];
+    } else if (numbered && /[A-Za-z]/.test(numbered[1])) {
+      head = numbered[1];
+    } else {
+      const letters = line.replace(/[^A-Za-z]/g, "");
+      const isAllCaps = letters.length >= 3 && letters === letters.toUpperCase();
+      if (isAllCaps && line.split(/\s+/).length <= 8) head = line;
+    }
+    const norm = normalizeForSimilarity(head);
+    if (norm.length >= 3) heads.push(norm);
+  }
+  return heads;
+}
+
+/** Fraction of GT headings whose full phrase appears in the extracted text. */
+function sectionHitRateScore(gtRaw: string, exNorm: string): number {
+  const heads = extractHeadings(gtRaw);
+  if (heads.length === 0) return 1;
+  let hit = 0;
+  for (const h of heads) {
+    if (exNorm.includes(h)) hit += 1;
+  }
+  return hit / heads.length;
+}
+
 /**
  * Score parser extraction against a ground-truth (or raw-PDF baseline) string.
  * `groundTruth` is the reference; `extracted` is parser output.
@@ -119,8 +191,17 @@ export function scoreExtraction(groundTruth: string, extracted: string): Extract
 
   const gtTokens = tokenize(gtNorm);
   const exTokens = tokenize(exNorm);
-  const tokenRecall = tokenRecallScore(gtTokens, new Set(exTokens));
+  const gtSet = new Set(gtTokens);
+  const exSet = new Set(exTokens);
+  const tokenRecall = tokenRecallScore(gtTokens, exSet);
+  const tokenPrecision = tokenRecallScore(exTokens, gtSet);
+  const tokenF1 =
+    tokenPrecision + tokenRecall === 0
+      ? 0
+      : (2 * tokenPrecision * tokenRecall) / (tokenPrecision + tokenRecall);
   const trigramCosine = cosineMaps(charTrigrams(gtNorm), charTrigrams(exNorm));
+  const editSimilarity = editSimilarityScore(gtNorm, exNorm);
+  const sectionHitRate = sectionHitRateScore(groundTruth, exNorm);
 
   const cappedLength = clamp01(lengthRatio);
   const coveragePct = Math.round(
@@ -132,10 +213,15 @@ export function scoreExtraction(groundTruth: string, extracted: string): Extract
       ? []
       : findMissingPassages(groundTruth, exNorm);
 
+  const round3 = (n: number) => Math.round(n * 1000) / 1000;
   return {
-    lengthRatio: Math.round(lengthRatio * 1000) / 1000,
-    tokenRecall: Math.round(tokenRecall * 1000) / 1000,
-    trigramCosine: Math.round(trigramCosine * 1000) / 1000,
+    lengthRatio: round3(lengthRatio),
+    tokenRecall: round3(tokenRecall),
+    tokenPrecision: round3(tokenPrecision),
+    tokenF1: round3(tokenF1),
+    trigramCosine: round3(trigramCosine),
+    editSimilarity: round3(editSimilarity),
+    sectionHitRate: round3(sectionHitRate),
     coveragePct,
     groundTruthChars,
     extractedChars,

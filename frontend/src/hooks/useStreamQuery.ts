@@ -12,7 +12,7 @@ export type StreamQueryOptions = {
 export function useStreamQuery() {
   const [isStreaming, setIsStreaming] = useState(false)
   const abortControllerRef = useRef<AbortController | null>(null)
-  const { addMessage, updateLastAssistant, pushPromptHistory } = useAppStore()
+  const { addMessage, updateLastAssistant, setLastAssistantStatus, pushPromptHistory } = useAppStore()
 
   const sendMessage = (question: string, opts?: StreamQueryOptions) => {
     if (isStreaming) return
@@ -44,6 +44,12 @@ export function useStreamQuery() {
       (err) => {
         if (!controller.signal.aborted) updateLastAssistant(`\n[Error: ${err}]`)
       },
+      (stage, note) => {
+        if (!controller.signal.aborted) {
+          const label = note || stage
+          setLastAssistantStatus(stage === 'final' ? undefined : label)
+        }
+      },
     )
       .catch((err: unknown) => {
         if (err instanceof Error && err.name === 'AbortError') return
@@ -55,6 +61,7 @@ export function useStreamQuery() {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null
         }
+        setLastAssistantStatus(undefined)
         setIsStreaming(false)
       })
   }

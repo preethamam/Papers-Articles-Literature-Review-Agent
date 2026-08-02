@@ -9,12 +9,21 @@ import {
   Copy,
   Check,
   FileText,
+  Loader2,
+  ThumbsUp,
+  ThumbsDown,
 } from 'lucide-react'
 import { useAppStore, type ChatMessage } from '@/store'
 import { useStreamQuery } from '@/hooks/useStreamQuery'
 import { cn } from '@/lib/utils'
 import MarkdownContent, { type CitationArticleRef } from '@/components/MarkdownContent'
-import { getArticlesMeta, type ArticleMeta, getSettings, type ChatMode } from '@/lib/api'
+import {
+  getArticlesMeta,
+  type ArticleMeta,
+  getSettings,
+  type ChatMode,
+  submitRelatedWorksFeedback,
+} from '@/lib/api'
 import { DEFAULT_MODEL_ID, getModelDisplayName } from '@/lib/modelCatalog'
 import PromptInputBar from '@/components/PromptInputBar'
 import {
@@ -55,21 +64,36 @@ function TypingIndicator() {
 function MessageBubble({
   role,
   content,
+  status,
   sources,
   messageIndex,
   citationArticles,
   onCopy,
   copied,
+  onFeedback,
 }: {
   role: 'user' | 'assistant'
   content: string
+  status?: string
   sources?: ChatMessage['sources']
   messageIndex: number
   citationArticles?: ArticleMeta[]
   onCopy?: () => void
   copied?: boolean
+  onFeedback?: (rating: 'up' | 'down', note?: string) => Promise<void> | void
 }) {
   const showCitations = role === 'assistant' && (citationArticles?.length ?? 0) > 0
+  const [feedbackSent, setFeedbackSent] = useState<'up' | 'down' | null>(null)
+  const [noteOpen, setNoteOpen] = useState(false)
+  const [note, setNote] = useState('')
+
+  const sendFeedback = async (rating: 'up' | 'down', withNote?: string) => {
+    if (!onFeedback) return
+    await onFeedback(rating, withNote)
+    setFeedbackSent(rating)
+    setNoteOpen(false)
+    setNote('')
+  }
 
   return (
     <div className={cn('flex animate-fade-in-up', role === 'user' ? 'justify-end' : 'justify-start')}>
@@ -81,6 +105,12 @@ function MessageBubble({
             : 'bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-700 text-slate-700 dark:text-slate-200 shadow-card',
         )}
       >
+        {role === 'assistant' && status && (
+          <div className="not-prose mb-2 flex items-center gap-2 text-[12px] font-medium text-blue-600 dark:text-blue-400">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>{status}</span>
+          </div>
+        )}
         {content ? (
           role === 'assistant' ? (
             <MarkdownContent
@@ -92,18 +122,72 @@ function MessageBubble({
             <span className="whitespace-pre-wrap">{content}</span>
           )
         ) : (
-          <TypingIndicator />
+          !status && <TypingIndicator />
         )}
-        {role === 'assistant' && content && onCopy && (
-          <div className="not-prose mt-2 flex justify-end">
-            <button
-              type="button"
-              onClick={onCopy}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-600 hover:border-blue-200 dark:hover:border-blue-700"
-            >
-              {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-              {copied ? 'Copied' : 'Copy Markdown'}
-            </button>
+        {role === 'assistant' && content && (onCopy || onFeedback) && (
+          <div className="not-prose mt-2 flex items-center justify-end gap-2">
+            {onFeedback &&
+              (feedbackSent ? (
+                <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                  Thanks — feedback saved
+                </span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    title="Good answer"
+                    onClick={() => void sendFeedback('up')}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-600 hover:border-emerald-200 dark:hover:border-emerald-700"
+                  >
+                    <ThumbsUp className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Needs work"
+                    onClick={() => setNoteOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-600 hover:border-red-200 dark:hover:border-red-700"
+                  >
+                    <ThumbsDown className="w-3 h-3" />
+                  </button>
+                </>
+              ))}
+            {onCopy && (
+              <button
+                type="button"
+                onClick={onCopy}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-600 hover:border-blue-200 dark:hover:border-blue-700"
+              >
+                {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                {copied ? 'Copied' : 'Copy Markdown'}
+              </button>
+            )}
+          </div>
+        )}
+        {role === 'assistant' && onFeedback && noteOpen && !feedbackSent && (
+          <div className="not-prose mt-2 flex flex-col gap-2">
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              rows={2}
+              placeholder="What was wrong or how should it improve? (optional — the agent learns from this)"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-[12px] outline-none focus:ring-2 focus:ring-red-500/30 resize-y"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setNoteOpen(false)}
+                className="text-[11px] px-2 py-1 rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void sendFeedback('down', note.trim() || undefined)}
+                className="text-[11px] px-3 py-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-medium hover:opacity-95"
+              >
+                Send feedback
+              </button>
+            </div>
           </div>
         )}
         {sources && sources.length > 0 && (
@@ -334,6 +418,29 @@ export default function Query() {
     })
   }
 
+  const hashText = (text: string): string => {
+    let h = 5381
+    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0
+    return (h >>> 0).toString(16)
+  }
+
+  const sendRelatedWorksFeedback = async (
+    content: string,
+    rating: 'up' | 'down',
+    note?: string,
+  ) => {
+    try {
+      await submitRelatedWorksFeedback({
+        rating,
+        note,
+        outputHash: hashText(content),
+        articleIds,
+      })
+    } catch {
+      /* non-fatal */
+    }
+  }
+
   return (
     <div className="flex flex-col h-screen">
       <div className="border-b border-slate-200/60 dark:border-slate-800 bg-white/80 dark:bg-slate-900/90 backdrop-blur-sm px-6 py-3 sticky top-0 z-10">
@@ -502,11 +609,17 @@ export default function Query() {
             key={i}
             role={msg.role}
             content={msg.content}
+            status={msg.status}
             sources={msg.sources}
             messageIndex={i}
             citationArticles={msg.role === 'assistant' ? scopeMeta : undefined}
             onCopy={msg.role === 'assistant' && msg.content ? () => copyAssistantMarkdown(i, msg.content) : undefined}
             copied={copiedIndex === i}
+            onFeedback={
+              msg.role === 'assistant' && msg.content && articleIds.length >= 2
+                ? (rating, note) => sendRelatedWorksFeedback(msg.content, rating, note)
+                : undefined
+            }
           />
         ))}
         <div ref={bottomRef} />

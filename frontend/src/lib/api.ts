@@ -261,6 +261,10 @@ export interface BenchmarkListItem {
   length_ratio: number | null
   token_recall: number | null
   trigram_cosine: number | null
+  token_precision?: number | null
+  token_f1?: number | null
+  edit_similarity?: number | null
+  section_hit_rate?: number | null
   llm_score: number | null
   created_at: string
   ground_truth_chars: number
@@ -277,6 +281,10 @@ export interface BenchmarkCompareResult {
   length_ratio: number
   token_recall: number
   trigram_cosine: number
+  token_precision: number
+  token_f1: number
+  edit_similarity: number
+  section_hit_rate: number
   ground_truth_chars: number
   extracted_chars: number
   missing_passages: string[]
@@ -300,6 +308,10 @@ export interface BenchmarkDetail extends BenchmarkListItem {
   ground_truth: string
   extracted_text: string
   coverage_pct: number
+  token_precision: number
+  token_f1: number
+  edit_similarity: number
+  section_hit_rate: number
   missing_passages: string[]
   llm_report: {
     coverage_score?: number
@@ -307,6 +319,31 @@ export interface BenchmarkDetail extends BenchmarkListItem {
     omissions?: string[]
     notes?: string
   } | null
+}
+
+export interface BatchComparePair {
+  id: number
+  filename: string
+  key: string
+  article_id: string
+  article_title: string | null
+  parser_engine: string | null
+  coverage_pct: number
+  token_recall: number
+  token_precision: number
+  token_f1: number
+  edit_similarity: number
+  section_hit_rate: number
+  ground_truth_chars: number
+  extracted_chars: number
+}
+
+export interface BatchCompareResult {
+  batch_id: string
+  matched: BatchComparePair[]
+  unmatched_truths: Array<{ filename: string; key: string }>
+  unmatched_articles: Array<{ id: string; title: string | null; key: string }>
+  collisions: string[]
 }
 
 export const listBenchmarks = (limit = 100) =>
@@ -323,6 +360,27 @@ export const compareBenchmark = (body: {
   useLlm?: boolean
   model?: string
 }) => api.post<BenchmarkCompareResult>('/benchmark/compare', body).then((r) => r.data)
+
+export const submitRelatedWorksFeedback = (body: {
+  rating: 'up' | 'down'
+  note?: string
+  outputHash?: string
+  articleIds?: string[]
+}) =>
+  api
+    .post<{ ok: boolean; applied: { decisions: string[]; failures: string[]; preferences: string[] } }>(
+      '/related-works/feedback',
+      body,
+    )
+    .then((r) => r.data)
+
+export const batchCompareBenchmark = (files: File[]) => {
+  const form = new FormData()
+  for (const f of files) form.append('truths', f)
+  return api
+    .post<BatchCompareResult>('/benchmark/batch-compare', form)
+    .then((r) => r.data)
+}
 
 // ----- Parse (PDF -> XML/markdown, stored as article) -----
 export interface ParseOptions {
@@ -587,7 +645,8 @@ export function sendChat(
   },
   onChunk: (content: string) => void,
   onUsage?: (usage: Record<string, unknown>) => void,
-  onError?: (error: string) => void
+  onError?: (error: string) => void,
+  onStage?: (stage: string, note?: string) => void
 ): Promise<void> {
   return fetch('/api/chat', {
     method: 'POST',
@@ -617,7 +676,10 @@ export function sendChat(
           content?: string
           usage?: Record<string, unknown>
           error?: string
+          stage?: string
+          note?: string
         }
+        if (data.stage) onStage?.(data.stage, data.note)
         if (data.content) onChunk(data.content)
         if (data.usage) onUsage?.(data.usage)
         if (data.error) onError?.(data.error)
