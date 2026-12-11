@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-mac-arm64:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -57,7 +57,7 @@ jobs:
           path: dist-installers/*-mac-arm64.dmg
 
   build-mac-x64:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
